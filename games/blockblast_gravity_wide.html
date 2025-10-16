@@ -1,0 +1,360 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Block Blast Gravity — Wide (12x13)</title>
+<style>
+  :root{--bg:#071029;--panel:#0b1220;--muted:#9aa4b2}
+  html,body{height:100%;margin:0;font-family:system-ui,Segoe UI,Roboto,Arial;background:linear-gradient(180deg,#071029,#041524);color:#fff;display:flex;align-items:center;justify-content:center}
+  .wrap{display:flex;gap:18px;align-items:flex-start;padding:20px;width:100%;max-width:1200px;box-sizing:border-box}
+  .board{background:linear-gradient(180deg,#071029,#041524);padding:12px;border-radius:10px;box-shadow:0 10px 30px rgba(0,0,0,.6)}
+  canvas{display:block;background:linear-gradient(180deg,#07293a,#071029);border-radius:8px;image-rendering:pixelated}
+  .ui{width:360px;background:rgba(255,255,255,0.03);padding:14px;border-radius:10px}
+  h1{margin:0 0 6px;font-size:20px}
+  .row{display:flex;justify-content:space-between;align-items:center;margin:8px 0}
+  .small{font-size:13px;color:var(--muted)}
+  .big{font-size:20px}
+  .preview{display:flex;align-items:center;justify-content:center;background:#081226;padding:8px;border-radius:6px;height:88px}
+  .controls{margin-top:10px;display:grid;gap:8px}
+  button{padding:8px 10px;border-radius:8px;border:0;background:#1f9ceb;color:#fff;cursor:pointer}
+  .footer{font-size:12px;color:var(--muted);text-align:center;margin-top:12px}
+  .kbd{display:inline-block;background:rgba(255,255,255,0.03);padding:4px 6px;border-radius:6px;margin-left:6px;font-family:monospace}
+  .flash{animation: flash 260ms ease-in-out;}
+  @keyframes flash{0%{opacity:1}50%{opacity:0.1}100%{opacity:1}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="board">
+    <canvas id="board" width="480" height="520" aria-label="Tablero Block Blast Gravity"></canvas>
+    <div class="small" style="text-align:center;margin-top:8px">WASD / Flechas: mover · R: rotar · Espacio: soltar · C: cambiar pieza</div>
+  </div>
+
+  <div class="ui" role="region" aria-label="Panel de juego">
+    <h1>Block Blast — Gravity (Ancho)</h1>
+    <div class="row"><div class="small">Score</div><div id="score" class="big">0</div></div>
+    <div class="row"><div class="small">Movimientos</div><div id="moves" class="big">0</div></div>
+    <div class="row"><div class="small">Nivel</div><div id="level" class="big">1</div></div>
+    <div class="small">Siguiente</div>
+    <div class="preview" id="nextPreview"></div>
+    <div style="height:8px"></div>
+    <div class="controls">
+      <button id="newGame">Nueva partida</button>
+      <button id="swap">Cambiar pieza (C)</button>
+      <div class="small">Si una fila/columna se completa: parpadea, explota y ganas x2 puntos.</div>
+    </div>
+    <div class="footer">Juego independiente — abre localmente y juega. Sin sonido.</div>
+  </div>
+</div>
+
+<script>
+// Block Blast Gravity - wider board (12 cols x 13 rows)
+// Pieces fall slowly and must land on floor or other blocks. Clearing rows/cols triggers flash & x2 bonus points.
+(() => {
+  const canvas = document.getElementById('board');
+  const ctx = canvas.getContext('2d');
+  const scoreEl = document.getElementById('score');
+  const movesEl = document.getElementById('moves');
+  const levelEl = document.getElementById('level');
+  const nextPreview = document.getElementById('nextPreview');
+  const newBtn = document.getElementById('newGame');
+  const swapBtn = document.getElementById('swap');
+
+  const COLS = 12, ROWS = 13;
+  const CELL = 40;
+  canvas.width = COLS * CELL;
+  canvas.height = ROWS * CELL;
+
+  const COLORS = ['#ff6b6b','#ffd93d','#6be7ff','#7efc89','#c27bff','#ff9db7','#ffd4a3'];
+
+  const PIECES = [
+    {name:'single', coords:[[0,0]]},
+    {name:'domino', coords:[[0,0],[1,0]]},
+    {name:'L3', coords:[[0,0],[0,1],[1,0]]},
+    {name:'L4', coords:[[0,0],[0,1],[0,2],[1,0]]},
+    {name:'square2', coords:[[0,0],[1,0],[0,1],[1,1]]},
+    {name:'T4', coords:[[0,0],[-1,0],[1,0],[0,1]]},
+    {name:'line4', coords:[[0,0],[1,0],[2,0],[3,0]]},
+    {name:'Z3', coords:[[0,0],[1,0],[1,1]]},
+    {name:'plus5', coords:[[1,0],[0,1],[1,1],[2,1],[1,2]]},
+    {name:'block3x2', coords:[[0,0],[1,0],[2,0],[0,1],[1,1],[2,1]]}
+  ];
+
+  let grid, currentPiece, nextPiece, swapPiece;
+  let score = 0, moves = 0, level = 1;
+  let fallInterval = 700; // ms between automatic drops (adjust with level)
+  let fallTimer = null;
+  let gameOver = false;
+
+  function resetGrid(){
+    grid = [];
+    for(let y=0;y<ROWS;y++) grid[y] = new Array(COLS).fill(null);
+  }
+
+  function randomPiece(){
+    const p = PIECES[Math.floor(Math.random()*PIECES.length)];
+    return {name:p.name, coords:p.coords.map(c=>[c[0],c[1]]), color: randomColor(), x: Math.floor(COLS/2), y: 0};
+  }
+
+  function randomColor(){ return COLORS[Math.floor(Math.random()*COLORS.length)]; }
+
+  function clonePiece(p){
+    if(!p) return null;
+    return {name:p.name, coords:p.coords.map(c=>[c[0],c[1]]), color:p.color, x:p.x, y:p.y};
+  }
+
+  function spawnPieces(){
+    nextPiece = randomPiece();
+    currentPiece = randomPiece();
+    currentPiece.x = Math.floor(COLS/2);
+    currentPiece.y = 0;
+    if(!canPlaceAt(currentPiece.x, currentPiece.y, currentPiece.coords)){
+      gameOver = true;
+      stopFall();
+      drawGrid();
+      showGameOver();
+    }
+    updatePreview();
+  }
+
+  function rotateCoords(coords){
+    return coords.map(([x,y])=>[y,-x]);
+  }
+
+  function canPlaceAt(px, py, coords){
+    for(const [ox,oy] of coords){
+      const gx = px + ox, gy = py + oy;
+      if(gx < 0 || gx >= COLS || gy < 0 || gy >= ROWS) return false;
+      if(grid[gy][gx]) return false;
+    }
+    return true;
+  }
+
+  function placePieceImmediate(piece){
+    let py = piece.y;
+    while(canPlaceAt(piece.x, py+1, piece.coords)) py++;
+    piece.y = py;
+    for(const [ox,oy] of piece.coords){
+      const gx = piece.x + ox, gy = piece.y + oy;
+      if(gy>=0 && gy<ROWS && gx>=0 && gx<COLS) grid[gy][gx] = piece.color;
+    }
+    moves++; movesEl.textContent = moves;
+    handleClears();
+    currentPiece = nextPiece ? nextPiece : randomPiece();
+    nextPiece = randomPiece();
+    currentPiece.x = Math.floor(COLS/2); currentPiece.y = 0;
+    updatePreview();
+    if(!canPlaceAt(currentPiece.x, currentPiece.y, currentPiece.coords)){
+      gameOver = true; stopFall(); drawGrid(); showGameOver();
+    }
+  }
+
+  function handleClears(){
+    const rowsToClear = [];
+    const colsToClear = [];
+    for(let y=0;y<ROWS;y++){
+      if(grid[y].every(c=>c !== null)) rowsToClear.push(y);
+    }
+    for(let x=0;x<COLS;x++){
+      let full = true;
+      for(let y=0;y<ROWS;y++) if(!grid[y][x]) { full=false; break; }
+      if(full) colsToClear.push(x);
+    }
+    if(rowsToClear.length===0 && colsToClear.length===0) return;
+    const toClear = Array.from({length:ROWS}, ()=> new Array(COLS).fill(false));
+    rowsToClear.forEach(r=>{ for(let x=0;x<COLS;x++) toClear[r][x]=true; });
+    colsToClear.forEach(c=>{ for(let y=0;y<ROWS;y++) toClear[y][c]=true; });
+    flashAndRemove(toClear, rowsToClear.length + colsToClear.length);
+  }
+
+  function flashAndRemove(toClear, countClears){
+    let flashes = 3;
+    let visible = true;
+    const flashInterval = 120;
+    const id = setInterval(()=>{
+      drawGrid( (y,x) => {
+        if(toClear[y][x]) return visible ? grid[y][x] : null;
+        return grid[y][x];
+      });
+      visible = !visible;
+      flashes--;
+      if(flashes<=0){
+        clearInterval(id);
+        for(let y=0;y<ROWS;y++) for(let x=0;x<COLS;x++) if(toClear[y][x]) grid[y][x] = null;
+        for(let x=0;x<COLS;x++){
+          const col = [];
+          for(let y=0;y<ROWS;y++) if(grid[y][x]) col.push(grid[y][x]);
+          for(let y=ROWS-1;y>=0;y--){
+            grid[y][x] = col.pop() || null;
+          }
+        }
+        const points = 100 * countClears * 2;
+        score += points;
+        scoreEl.textContent = score;
+        level = Math.max(1, Math.floor(score / 500) + 1);
+        levelEl.textContent = level;
+        adjustFallSpeed();
+        drawGrid();
+      }
+    }, flashInterval);
+  }
+
+  function adjustFallSpeed(){
+    fallInterval = Math.max(200, 700 - (level-1)*40);
+    if(fallTimer) { clearInterval(fallTimer); fallTimer = setInterval(autoFall, fallInterval); }
+  }
+
+  function drawGrid(maskFn){
+    ctx.clearRect(0,0,canvas.width,canvas.height);
+    ctx.fillStyle = '#071029'; ctx.fillRect(0,0,canvas.width,canvas.height);
+    for(let y=0;y<ROWS;y++){
+      for(let x=0;x<COLS;x++){
+        const val = grid[y][x];
+        const show = maskFn ? maskFn(y,x) : val;
+        if(show){
+          drawCell(x,y, show);
+        } else {
+          ctx.fillStyle = 'rgba(255,255,255,0.02)';
+          ctx.fillRect(x*CELL+1, y*CELL+1, CELL-2, CELL-2);
+        }
+      }
+    }
+    if(currentPiece){
+      ctx.globalAlpha = 0.95;
+      for(const [ox,oy] of currentPiece.coords){
+        const gx = currentPiece.x + ox, gy = currentPiece.y + oy;
+        if(gx>=0 && gx<COLS && gy>=0 && gy<ROWS){
+          drawCell(gx,gy,currentPiece.color);
+        }
+      }
+      ctx.globalAlpha = 1.0;
+    }
+    ctx.strokeStyle = 'rgba(255,255,255,0.03)'; ctx.lineWidth = 1;
+    for(let x=0;x<=COLS;x++){
+      ctx.beginPath(); ctx.moveTo(x*CELL+0.5,0); ctx.lineTo(x*CELL+0.5,ROWS*CELL); ctx.stroke();
+    }
+    for(let y=0;y<=ROWS;y++){
+      ctx.beginPath(); ctx.moveTo(0,y*CELL+0.5); ctx.lineTo(COLS*CELL,y*CELL+0.5); ctx.stroke();
+    }
+  }
+
+  function drawCell(x,y,color){
+    ctx.fillStyle = color;
+    roundRect(ctx, x*CELL+2, y*CELL+2, CELL-4, CELL-4, 6, true, false);
+  }
+
+  function roundRect(ctx, x, y, w, h, r, fill, stroke){
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+    if(fill) ctx.fill();
+    if(stroke) ctx.stroke();
+  }
+
+  function updatePreview(){
+    nextPreview.innerHTML = '';
+    const p = nextPiece;
+    const canvasP = document.createElement('canvas');
+    canvasP.width = 4*24; canvasP.height = 4*24;
+    canvasP.style.width = '100%'; canvasP.style.height = '100%';
+    const cx = canvasP.getContext('2d');
+    cx.fillStyle = '#071029'; cx.fillRect(0,0,canvasP.width,canvasP.height);
+    if(p){
+      const minX = Math.min(...p.coords.map(c=>c[0])), minY = Math.min(...p.coords.map(c=>c[1]));
+      p.coords.forEach(([ox,oy])=>{
+        const x = ox - minX, y = oy - minY;
+        cx.fillStyle = p.color; cx.fillRect(x*22+2, y*22+2, 18, 18);
+      });
+    }
+    nextPreview.appendChild(canvasP);
+  }
+
+  function autoFall(){
+    if(gameOver) return;
+    if(canPlaceAt(currentPiece.x, currentPiece.y+1, currentPiece.coords)){
+      currentPiece.y++;
+      drawGrid();
+    } else {
+      placePieceImmediate(currentPiece);
+    }
+  }
+
+  document.addEventListener('keydown', (e)=>{
+    if(gameOver) { if(e.code === 'Space'){ initGame(); } return; }
+    const key = e.key.toLowerCase();
+    let moved=false;
+    if(['arrowleft','a'].includes(e.key.toLowerCase())){
+      if(canPlaceAt(currentPiece.x-1, currentPiece.y, currentPiece.coords)){ currentPiece.x--; moved=true; }
+    } else if(['arrowright','d'].includes(e.key.toLowerCase())){
+      if(canPlaceAt(currentPiece.x+1, currentPiece.y, currentPiece.coords)){ currentPiece.x++; moved=true; }
+    } else if(['arrowup','w'].includes(e.key.toLowerCase())){
+      if(canPlaceAt(currentPiece.x, currentPiece.y-1, currentPiece.coords)){ currentPiece.y--; moved=true; }
+    } else if(['arrowdown','s'].includes(e.key.toLowerCase())){
+      if(canPlaceAt(currentPiece.x, currentPiece.y+1, currentPiece.coords)){ currentPiece.y++; moved=true; }
+    } else if(key === 'r'){
+      const rotated = rotateCoords(currentPiece.coords);
+      if(canPlaceAt(currentPiece.x, currentPiece.y, rotated)) { currentPiece.coords = rotated; moved=true; }
+    } else if(e.code === 'Space'){
+      placePieceImmediate(currentPiece);
+      moved = true;
+    } else if(key === 'c'){
+      if(swapPiece){
+        const tmp = clonePiece(currentPiece);
+        currentPiece = clonePiece(swapPiece);
+        swapPiece = tmp;
+        currentPiece.x = Math.floor(COLS/2); currentPiece.y = 0;
+      } else {
+        swapPiece = clonePiece(currentPiece);
+        currentPiece = nextPiece;
+        nextPiece = randomPiece();
+        currentPiece.x = Math.floor(COLS/2); currentPiece.y = 0;
+      }
+      updatePreview();
+      moved = true;
+    }
+    if(moved){ moves++; movesEl.textContent = moves; drawGrid(); }
+  });
+
+  canvas.addEventListener('pointerdown', (e)=>{
+    const rect = canvas.getBoundingClientRect();
+    const mx = e.clientX - rect.left; const my = e.clientY - rect.top;
+    const gx = Math.floor(mx / CELL), gy = Math.floor(my / CELL);
+    if(canPlaceAt(gx, gy, currentPiece.coords)){
+      currentPiece.x = gx; currentPiece.y = gy;
+      moves++; movesEl.textContent = moves;
+      drawGrid();
+    }
+  });
+
+  newBtn.addEventListener('click', initGame);
+  swapBtn.addEventListener('click', ()=>{ document.dispatchEvent(new KeyboardEvent('keydown',{key:'c'})); });
+
+  function showGameOver(){
+    ctx.fillStyle = 'rgba(0,0,0,0.6)'; ctx.fillRect(0,0,canvas.width,canvas.height);
+    ctx.fillStyle = '#fff'; ctx.font='28px Arial'; ctx.fillText('GAME OVER', canvas.width/2 - 90, canvas.height/2 - 10);
+    ctx.font='16px Arial'; ctx.fillText('Pulsa ESPACIO para reiniciar', canvas.width/2 - 140, canvas.height/2 + 20);
+  }
+
+  function initGame(){
+    resetGrid();
+    score = 0; moves = 0; level = 1; fallInterval = 700; gameOver = false;
+    scoreEl.textContent = score; movesEl.textContent = moves; levelEl.textContent = level;
+    spawnPieces();
+    if(fallTimer) clearInterval(fallTimer);
+    fallTimer = setInterval(autoFall, fallInterval);
+    drawGrid();
+  }
+
+  initGame();
+
+  window._bbg = {grid, spawnPieces, placePieceImmediate};
+
+})();
+</script>
+</body>
+</html>
